@@ -80,8 +80,9 @@ private fun Content(vm: LibraryViewModel) {
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         if (taken) vm.process(vm.newCaptureFile())
     }
-    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        if (uri != null) vm.processPicked(uri)
+    // Pick one picture to check it right away, or several to add them all at once (one item per picture).
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) vm.processBatch(uris)
     }
     val takePhoto = {
         camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.files", vm.newCaptureFile()))
@@ -164,7 +165,7 @@ private fun Content(vm: LibraryViewModel) {
                                 onClick = pickPhoto,
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                text = { Text("Gallery") },
+                                text = { Text("Upload") },
                                 icon = { Icon(Icons.Filled.Add, null) },
                             )
                             ExtendedFloatingActionButton(

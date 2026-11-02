@@ -88,42 +88,76 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Reads the picture on the phone (text and what it looks like), makes the square image,
-     * then searches free public sources and fills in the fields.
-     */
+    /** Reads a picture into a new item, shown in the editor for checking. */
     fun process(photoFile: File) {
         _capture.value = Capture.Working("Reading the picture…")
         viewModelScope.launch {
             try {
-                val id = UUID.randomUUID().toString()
-                val name = "$id.jpg"
-                val original = "${id}_orig.jpg"
-                val clues = withContext(Dispatchers.Default) {
-                    val photo = Recognizer.loadUpright(photoFile)
-                    savePhoto(Recognizer.square(photo), File(library.photos, name))
-                    savePhoto(Recognizer.fit(photo, 1600), File(library.photos, original))
-                    val (lines, labels) = Recognizer.read(photo)
-                    Extractor.clues(lines, labels)
-                }
-                photoFile.delete()
-                var item = Item(
-                    id = id, photo = name, title = clues.title, kind = clues.kind ?: Kind.GAME,
-                    condition = Condition.NEW, cost = null, shipping = null, currency = _settings.value.currency,
-                    market = null, logDate = LocalDate.now().toString(), progress = Progress.NOT_STARTED, info = "",
-                    platform = normalizePlatform(clues.platform), released = clues.year, original = original,
-                )
-                _capture.value = Capture.Working("Searching the internet…")
-                val matches = if (clues.title.isNotBlank()) runCatching { Lookup.search(clues.title, clues.kind) }.getOrDefault(emptyList()) else emptyList()
-                matches.firstOrNull()?.let { item = fill(item, Lookup.details(it), keepKind = clues.kind != null) }
+                val (item, matches) = recognize(photoFile) { _capture.value = Capture.Working(it) }
                 _editor.value = Editor(item, isNew = true, matches = matches)
                 _capture.value = Capture.Idle
-                if (clues.title.isBlank()) _message.value = "Couldn't read a title. Type it and tap Search."
+                if (item.title.isBlank()) _message.value = "Couldn't read a title. Type it and tap Search."
                 else if (matches.isEmpty()) _message.value = "No match online. Check the title and tap Search."
             } catch (e: Exception) {
                 _capture.value = Capture.Failed("Couldn't read that picture. Try again with more light.")
             }
         }
+    }
+
+    /** Batch upload: each picture becomes one item, added straight to the library to check later. */
+    fun processBatch(uris: List<Uri>) {
+        if (uris.size == 1) return processPicked(uris[0])
+        viewModelScope.launch {
+            var added = 0
+            uris.forEachIndexed { i, uri ->
+                val step = "Adding ${i + 1} of ${uris.size}"
+                _capture.value = Capture.Working("$step…")
+                val file = File(newCaptureFile().parentFile, "batch-$i.jpg")
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
+                            file.outputStream().use { input.copyTo(it) }
+                        }
+                    }
+                    val (item, _) = recognize(file) { _capture.value = Capture.Working("$step · $it") }
+                    save(_items.value + item.copy(title = item.title.ifBlank { "Untitled" }))
+                    added++
+                }
+                file.delete()
+            }
+            _capture.value = Capture.Idle
+            val failed = uris.size - added
+            _message.value = "Added $added item${if (added == 1) "" else "s"}" +
+                (if (failed > 0) ", $failed couldn't be read" else "") + ". Tap any item to check it."
+        }
+    }
+
+    /**
+     * Reads the picture on the phone (text and what it looks like), makes the square image,
+     * then searches free public sources and fills in the fields.
+     */
+    private suspend fun recognize(photoFile: File, progress: (String) -> Unit): Pair<Item, List<Match>> {
+        val id = UUID.randomUUID().toString()
+        val name = "$id.jpg"
+        val original = "${id}_orig.jpg"
+        val clues = withContext(Dispatchers.Default) {
+            val photo = Recognizer.loadUpright(photoFile)
+            savePhoto(Recognizer.square(photo), File(library.photos, name))
+            savePhoto(Recognizer.fit(photo, 1600), File(library.photos, original))
+            val (lines, labels) = Recognizer.read(photo)
+            Extractor.clues(lines, labels)
+        }
+        photoFile.delete()
+        var item = Item(
+            id = id, photo = name, title = clues.title, kind = clues.kind ?: Kind.GAME,
+            condition = Condition.NEW, cost = null, shipping = null, currency = _settings.value.currency,
+            market = null, logDate = LocalDate.now().toString(), progress = Progress.NOT_STARTED, info = "",
+            platform = normalizePlatform(clues.platform), released = clues.year, original = original,
+        )
+        progress("Searching the internet…")
+        val matches = if (clues.title.isNotBlank()) runCatching { Lookup.search(clues.title, clues.kind) }.getOrDefault(emptyList()) else emptyList()
+        matches.firstOrNull()?.let { item = fill(item, Lookup.details(it), keepKind = clues.kind != null) }
+        return item to matches
     }
 
     fun dismissFailure() { _capture.value = Capture.Idle }
