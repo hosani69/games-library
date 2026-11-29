@@ -77,87 +77,262 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val target = newCaptureFile()
         _capture.value = Capture.Working("Reading the picture…")
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
-                        target.outputStream().use { input.copyTo(it) }
-                    }
-                }.isSuccess
-            }
+            val ok = withContext(Dispatchers.IO) { copy(uri, target) }
             if (ok) process(target) else _capture.value = Capture.Failed("Couldn't open that picture.")
         }
     }
 
-    /** Reads a picture into a new item, shown in the editor for checking. */
+    /**
+     * Reads a picture. One item opens in the editor for checking; when the AI finds several,
+     * they all go to Drafts.
+     */
     fun process(photoFile: File) {
         _capture.value = Capture.Working("Reading the picture…")
         viewModelScope.launch {
             try {
-                val (item, matches) = recognize(photoFile) { _capture.value = Capture.Working(it) }
-                _editor.value = Editor(item, isNew = true, matches = matches)
-                _capture.value = Capture.Idle
-                if (item.title.isBlank()) _message.value = "Couldn't read a title. Type it and tap Search."
-                else if (matches.isEmpty()) _message.value = "No match online. Check the title and tap Search."
+                val found = recognize(photoFile) { _capture.value = Capture.Working(it) }
+                if (found.size == 1) {
+                    val (item, matches) = found[0]
+                    _editor.value = Editor(item, isNew = true, matches = matches)
+                    _capture.value = Capture.Idle
+                    if (item.title.isBlank()) _message.value = "Couldn't read a title. Type it and tap Search."
+                    else if (matches.isEmpty()) _message.value = "No match online. Check the title and tap Search."
+                } else {
+                    save(_items.value + found.map { it.first.asDraft() })
+                    _capture.value = Capture.Idle
+                    _showDrafts.value = true
+                    _message.value = "Found ${found.size} items. Check them here, then add them to your library."
+                }
             } catch (e: Exception) {
                 _capture.value = Capture.Failed("Couldn't read that picture. Try again with more light.")
             }
         }
     }
 
-    /** Batch upload: each picture becomes one item, added straight to the library to check later. */
+    /** Batch upload: every item found in the pictures goes to Drafts, to check and add. */
     fun processBatch(uris: List<Uri>) {
         if (uris.size == 1) return processPicked(uris[0])
         viewModelScope.launch {
             var added = 0
+            var failed = 0
             uris.forEachIndexed { i, uri ->
-                val step = "Adding ${i + 1} of ${uris.size}"
+                val step = "Picture ${i + 1} of ${uris.size}"
                 _capture.value = Capture.Working("$step…")
                 val file = File(newCaptureFile().parentFile, "batch-$i.jpg")
                 runCatching {
-                    withContext(Dispatchers.IO) {
-                        getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
-                            file.outputStream().use { input.copyTo(it) }
-                        }
-                    }
-                    val (item, _) = recognize(file) { _capture.value = Capture.Working("$step · $it") }
-                    save(_items.value + item.copy(title = item.title.ifBlank { "Untitled" }))
-                    added++
-                }
+                    if (!withContext(Dispatchers.IO) { copy(uri, file) }) error("unreadable")
+                    val found = recognize(file) { _capture.value = Capture.Working("$step · $it") }
+                    save(_items.value + found.map { it.first.asDraft() })
+                    added += found.size
+                }.onFailure { failed++ }
                 file.delete()
             }
             _capture.value = Capture.Idle
-            val failed = uris.size - added
-            _message.value = "Added $added item${if (added == 1) "" else "s"}" +
-                (if (failed > 0) ", $failed couldn't be read" else "") + ". Tap any item to check it."
+            if (added > 0) _showDrafts.value = true
+            _message.value = "Added $added item${if (added == 1) "" else "s"} to Drafts" +
+                (if (failed > 0) ", $failed picture${if (failed == 1) "" else "s"} couldn't be read" else "") + "."
         }
     }
 
+    private fun Item.asDraft() = copy(title = title.ifBlank { "Untitled" }, draft = true)
+
+    private fun copy(uri: Uri, target: File): Boolean = runCatching {
+        getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
+            target.outputStream().use { input.copyTo(it) }
+        }
+    }.isSuccess
+
     /**
-     * Reads the picture on the phone (text and what it looks like), makes the square image,
-     * then searches free public sources and fills in the fields.
+     * Reads the picture and fills in the details from free public sources. With an AI key the AI
+     * names every item in the picture (each gets its own square image); otherwise, or if the AI
+     * fails, the picture is read on the phone as one item.
      */
-    private suspend fun recognize(photoFile: File, progress: (String) -> Unit): Pair<Item, List<Match>> {
+    private suspend fun recognize(photoFile: File, progress: (String) -> Unit): List<Pair<Item, List<Match>>> {
+        val photo = withContext(Dispatchers.Default) { Recognizer.loadUpright(photoFile) }
+        photoFile.delete()
+        val key = _aiKey.value
+        if (key.isNotBlank()) {
+            progress("AI is looking at the picture…")
+            val spotted = try {
+                Ai.identify(photo, key)
+            } catch (e: AiException) {
+                _message.value = "${e.message} Read on the phone instead."
+                null
+            }
+            if (!spotted.isNullOrEmpty()) {
+                return spotted.mapIndexed { i, s ->
+                    progress(if (spotted.size > 1) "Looking up ${i + 1} of ${spotted.size}…" else "Searching the internet…")
+                    fromAi(photo, s)
+                }
+            }
+        }
+        return listOf(onPhone(photo, progress))
+    }
+
+    /** An item the AI named: its own square image cut from the picture, then the details from the internet. */
+    private suspend fun fromAi(photo: Bitmap, s: Spotted): Pair<Item, List<Match>> {
+        val id = UUID.randomUUID().toString()
+        val name = "$id.jpg"
+        val original = "${id}_orig.jpg"
+        withContext(Dispatchers.Default) {
+            val square = s.box?.let { b ->
+                val top = b[0] / 1000f * photo.height
+                val left = b[1] / 1000f * photo.width
+                val bottom = b[2] / 1000f * photo.height
+                val right = b[3] / 1000f * photo.width
+                val side = maxOf(right - left, bottom - top) * 1.08f
+                Recognizer.cropSquare(photo, (left + right - side) / 2, (top + bottom - side) / 2, side)
+            } ?: Recognizer.square(photo)
+            savePhoto(square, File(library.photos, name))
+            savePhoto(Recognizer.fit(photo, 1600), File(library.photos, original))
+        }
+        var item = newItem(id, name, original).copy(
+            title = s.title, kind = s.kind ?: Kind.GAME, platform = normalizePlatform(s.platform), released = s.year,
+        )
+        val matches = runCatching { Lookup.search(s.title, s.kind) }.getOrDefault(emptyList())
+        // The AI's title is kept; the first match only fills the details when it is about the same thing.
+        matches.firstOrNull { related(it.title, s.title) }?.let {
+            item = fill(item, Lookup.details(it), keepKind = s.kind != null).copy(title = s.title)
+        }
+        return item to matches
+    }
+
+    /** The original way: text and labels read on the phone (Google ML Kit), one item per picture. */
+    private suspend fun onPhone(photo: Bitmap, progress: (String) -> Unit): Pair<Item, List<Match>> {
         val id = UUID.randomUUID().toString()
         val name = "$id.jpg"
         val original = "${id}_orig.jpg"
         val clues = withContext(Dispatchers.Default) {
-            val photo = Recognizer.loadUpright(photoFile)
             savePhoto(Recognizer.square(photo), File(library.photos, name))
             savePhoto(Recognizer.fit(photo, 1600), File(library.photos, original))
             val (lines, labels) = Recognizer.read(photo)
             Extractor.clues(lines, labels)
         }
-        photoFile.delete()
-        var item = Item(
-            id = id, photo = name, title = clues.title, kind = clues.kind ?: Kind.GAME,
-            condition = Condition.NEW, cost = null, shipping = null, currency = _settings.value.currency,
-            market = null, logDate = LocalDate.now().toString(), progress = Progress.NOT_STARTED, info = "",
-            platform = normalizePlatform(clues.platform), released = clues.year, original = original,
+        var item = newItem(id, name, original).copy(
+            title = clues.title, kind = clues.kind ?: Kind.GAME, platform = normalizePlatform(clues.platform), released = clues.year,
         )
         progress("Searching the internet…")
         val matches = if (clues.title.isNotBlank()) runCatching { Lookup.search(clues.title, clues.kind) }.getOrDefault(emptyList()) else emptyList()
         matches.firstOrNull()?.let { item = fill(item, Lookup.details(it), keepKind = clues.kind != null) }
         return item to matches
+    }
+
+    private fun newItem(id: String, photo: String, original: String) = Item(
+        id = id, photo = photo, title = "", kind = Kind.GAME,
+        condition = Condition.NEW, cost = null, shipping = null, currency = _settings.value.currency,
+        market = null, logDate = LocalDate.now().toString(), progress = Progress.NOT_STARTED, info = "",
+        platform = MISC_PLATFORM, original = original,
+    )
+
+    private fun related(a: String, b: String): Boolean {
+        fun norm(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        val x = norm(a)
+        val y = norm(b)
+        return x.isNotEmpty() && y.isNotEmpty() && (x in y || y in x)
+    }
+
+    /* ---------- Drafts and list import ---------- */
+
+    private val _showDrafts = MutableStateFlow(false)
+    val showDrafts: StateFlow<Boolean> = _showDrafts
+    fun setShowDrafts(v: Boolean) { _showDrafts.value = v }
+
+    /** "Looking up 3 of 20" while an imported list is being filled in from the internet. */
+    private val _draftStatus = MutableStateFlow<String?>(null)
+    val draftStatus: StateFlow<String?> = _draftStatus
+    private var lookupJob: Job? = null
+
+    fun importFile(uri: Uri) = viewModelScope.launch {
+        val text = withContext(Dispatchers.IO) {
+            runCatching { getApplication<Application>().contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }.getOrNull()
+        }
+        if (text == null) _message.value = "Couldn't open that file" else importList(text)
+    }
+
+    /** Adds every line of a list to Drafts, then fills in details and covers from the internet. */
+    fun importList(text: String) {
+        val entries = ListImport.parse(text)
+        if (entries.isEmpty()) {
+            _message.value = "No items found. Put one title per line, or save the spreadsheet as CSV."
+            return
+        }
+        val s = _settings.value
+        val today = LocalDate.now().toString()
+        val drafts = entries.map { e ->
+            Item(
+                id = UUID.randomUUID().toString(), photo = "", title = e.title, kind = e.kind ?: Kind.GAME,
+                condition = e.condition ?: Condition.NEW, cost = e.cost, shipping = e.shipping,
+                currency = e.currency.takeIf { it in s.rates } ?: s.currency, market = null,
+                logDate = e.date.ifBlank { today }, progress = e.progress ?: Progress.NOT_STARTED, info = "",
+                platform = e.platform.ifBlank { MISC_PLATFORM }, draft = true,
+            )
+        }
+        save(_items.value + drafts)
+        _showDrafts.value = true
+        _message.value = "Imported ${drafts.size} item${if (drafts.size == 1) "" else "s"} to Drafts"
+        lookUp(drafts.zip(entries) { d, e -> d.id to e.kind })
+    }
+
+    /** Fills in imported drafts one at a time, so the free sources aren't flooded. */
+    private fun lookUp(ids: List<Pair<String, Kind?>>) {
+        val previous = lookupJob
+        lookupJob = viewModelScope.launch {
+            previous?.join()
+            ids.forEachIndexed { i, (id, kind) ->
+                _draftStatus.value = "Looking up ${i + 1} of ${ids.size}…"
+                val item = _items.value.firstOrNull { it.id == id } ?: return@forEachIndexed
+                val match = runCatching { Lookup.search(item.title, kind).firstOrNull() }.getOrNull() ?: return@forEachIndexed
+                val full = runCatching { Lookup.details(match) }.getOrDefault(match)
+                val photo = if (full.image.isNotBlank()) cover(full.image, id) else ""
+                val current = _items.value.firstOrNull { it.id == id } ?: return@forEachIndexed
+                if (_editor.value?.item?.id == id) return@forEachIndexed // being edited by hand; leave it
+                update(fill(current, full, keepKind = kind != null).let { if (photo.isNotBlank() && it.photo.isBlank()) it.copy(photo = photo, original = photo) else it })
+            }
+            _draftStatus.value = null
+        }
+    }
+
+    /** Downloads a cover and saves it as the item's square picture; returns the file name or "". */
+    private suspend fun cover(url: String, id: String): String {
+        val bytes = Lookup.download(url) ?: return ""
+        return withContext(Dispatchers.Default) {
+            runCatching {
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)!!
+                val side = maxOf(bmp.width, bmp.height).toFloat()
+                val name = "$id.jpg"
+                savePhoto(Recognizer.cropSquare(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side), File(library.photos, name))
+                name
+            }.getOrDefault("")
+        }
+    }
+
+    /** Moves a draft into the library. */
+    fun approve(item: Item) {
+        update(item.copy(draft = false))
+        _message.value = "Added “${item.title}” to your library"
+    }
+
+    fun approveAll() {
+        val n = _items.value.count { it.draft }
+        save(_items.value.map { if (it.draft) it.copy(draft = false) else it })
+        _showDrafts.value = false
+        _message.value = "Added $n item${if (n == 1) "" else "s"} to your library"
+    }
+
+    fun deleteAllDrafts() {
+        _items.value.filter { it.draft }.forEach { deleteFiles(it) }
+        save(_items.value.filterNot { it.draft })
+    }
+
+    /* ---------- AI ---------- */
+
+    private val _aiKey = MutableStateFlow(library.loadAiKey())
+    val aiKey: StateFlow<String> = _aiKey
+
+    fun setAiKey(key: String) {
+        _aiKey.value = key.trim()
+        viewModelScope.launch(Dispatchers.IO) { library.saveAiKey(key) }
+        _message.value = if (key.isBlank()) "AI turned off. Pictures are read on the phone." else "AI key saved"
     }
 
     fun dismissFailure() { _capture.value = Capture.Idle }
@@ -189,9 +364,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun saveEditor() {
+    /** Saves the editor. [toLibrary] also moves a draft into the library. */
+    fun saveEditor(toLibrary: Boolean = false) {
         val e = _editor.value ?: return
-        val item = e.item.copy(title = e.item.title.trim().ifBlank { "Untitled" })
+        val item = e.item.copy(title = e.item.title.trim().ifBlank { "Untitled" }, draft = e.item.draft && !toLibrary)
+        if (e.item.draft && toLibrary) _message.value = "Added “${item.title}” to your library"
         if (!e.isNew && item.photo != e.startPhoto) File(library.photos, e.startPhoto).delete()
         if (e.isNew) {
             save(_items.value + item)
@@ -285,7 +462,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun deleteFiles(item: Item) =
-        listOf(item.photo, item.original).filter { it.isNotBlank() }.forEach { File(library.photos, it).delete() }
+        listOf(item.photo, item.original).filter { it.isNotBlank() }.distinct().forEach { File(library.photos, it).delete() }
 
     fun backup(target: Uri) = viewModelScope.launch {
         val ok = withContext(Dispatchers.IO) { runCatching { library.backup(_items.value, _settings.value, target) }.isSuccess }
@@ -311,7 +488,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 val header = listOf("Title", "Type", "Platform", "Condition", "Progress", "My rating", "Critic score", "Age rating", "Developer / author", "Publisher",
                     "Released", "Genre", "Logged", "Paid currency", "Paid", "Shipping", "Total (${s.currency})",
                     "Market value (${s.currency})", "Info")
-                val rows = _items.value.sortedBy { it.title.lowercase() }.map { i ->
+                val rows = _items.value.filterNot { it.draft }.sortedBy { it.title.lowercase() }.map { i ->
                     listOf(i.title, i.kind.label, i.platform, i.condition.label, if (i.kind == Kind.GAME) i.progress.label else "",
                         if (i.myRating > 0) i.myRating else "", listOf(i.criticScore, i.criticSource).filter { it.isNotBlank() }.joinToString(" "), i.ageRating,
                         i.creator, i.publisher, i.released, i.genre, i.logDate, i.currency, amt(i.cost), amt(i.shipping),

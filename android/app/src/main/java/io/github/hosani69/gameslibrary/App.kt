@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -72,6 +74,12 @@ private fun Content(vm: LibraryViewModel) {
     val editor by vm.editor.collectAsState()
     val crop by vm.crop.collectAsState()
     val message by vm.message.collectAsState()
+    val showDrafts by vm.showDrafts.collectAsState()
+    val draftStatus by vm.draftStatus.collectAsState()
+    val library = remember(items) { items.filterNot { it.draft } }
+    val drafts = remember(items) { items.filter { it.draft } }
+    var importing by remember { mutableStateOf(false) }
+    var uploadMenu by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     var tab by rememberSaveable { mutableStateOf(Tab.LIBRARY) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -94,6 +102,9 @@ private fun Content(vm: LibraryViewModel) {
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) vm.restore(uri)
     }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) vm.importFile(uri)
+    }
     val reportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
         if (uri != null) vm.exportReport(uri)
     }
@@ -108,6 +119,13 @@ private fun Content(vm: LibraryViewModel) {
         CropScreen(cropping, onRotate = vm::rotateCrop, onCancel = vm::cancelCrop, onDone = vm::applyCrop)
         return
     }
+    if (importing) {
+        ImportDialog(
+            onDismiss = { importing = false },
+            onFile = { importing = false; importLauncher.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "*/*")) },
+            onText = { importing = false; vm.importList(it) },
+        )
+    }
     when (val c = capture) {
         is Capture.Working -> WorkingScreen(c.message)
         is Capture.Failed -> FailedScreen(c.message, onRetry = { vm.dismissFailure(); takePhoto() }, onClose = vm::dismissFailure)
@@ -116,6 +134,11 @@ private fun Content(vm: LibraryViewModel) {
                 EditorScreen(vm, e, settings)
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
             }
+        } else if (showDrafts) {
+            DraftsScreen(
+                vm, drafts, draftStatus, snackbar,
+                onImport = { importing = true }, onPictures = pickPhoto, onClose = { vm.setShowDrafts(false) },
+            )
         } else {
             Scaffold(
                 snackbarHost = { SnackbarHost(snackbar) },
@@ -124,9 +147,9 @@ private fun Content(vm: LibraryViewModel) {
                         title = {
                             Column {
                                 Text(tab.label, fontWeight = FontWeight.SemiBold)
-                                if (tab == Tab.LIBRARY && items.isNotEmpty()) {
+                                if (tab == Tab.LIBRARY && library.isNotEmpty()) {
                                     Text(
-                                        "${items.size} items · ${money(items.sumOf { settings.convert(it.total, it.currency) }, settings.currency)}",
+                                        "${library.size} items · ${money(library.sumOf { settings.convert(it.total, it.currency) }, settings.currency)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -161,13 +184,19 @@ private fun Content(vm: LibraryViewModel) {
                 floatingActionButton = {
                     if (tab == Tab.LIBRARY) {
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            ExtendedFloatingActionButton(
-                                onClick = pickPhoto,
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                text = { Text("Upload") },
-                                icon = { Icon(Icons.Filled.Add, null) },
-                            )
+                            Box {
+                                ExtendedFloatingActionButton(
+                                    onClick = { uploadMenu = true },
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    text = { Text("Upload") },
+                                    icon = { Icon(Icons.Filled.Add, null) },
+                                )
+                                DropdownMenu(expanded = uploadMenu, onDismissRequest = { uploadMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Pictures") }, onClick = { uploadMenu = false; pickPhoto() })
+                                    DropdownMenuItem(text = { Text("List of items") }, onClick = { uploadMenu = false; importing = true })
+                                }
+                            }
                             ExtendedFloatingActionButton(
                                 onClick = takePhoto,
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -182,10 +211,11 @@ private fun Content(vm: LibraryViewModel) {
                 val m = Modifier.padding(pad).fillMaxSize()
                 when (tab) {
                     Tab.LIBRARY -> LibraryTab(
-                        vm, items, settings, query, filters, m,
+                        vm, library, settings, query, filters, m, drafts = drafts.size,
                         onQuery = { query = it }, onFilters = { filters = it }, onOpen = vm::open,
+                        onDrafts = { vm.setShowDrafts(true) },
                     )
-                    Tab.ANALYTICS -> AnalyticsTab(items, settings, m, onExport = { reportLauncher.launch("games-library-report-${LocalDate.now()}.csv") })
+                    Tab.ANALYTICS -> AnalyticsTab(library, settings, m, onExport = { reportLauncher.launch("games-library-report-${LocalDate.now()}.csv") })
                     Tab.SETTINGS -> SettingsTab(
                         vm, settings, m,
                         onBackup = { backupLauncher.launch("games-library-backup-${LocalDate.now()}.zip") },

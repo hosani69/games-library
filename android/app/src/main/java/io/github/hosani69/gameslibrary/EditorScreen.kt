@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,11 +71,16 @@ fun EditorScreen(vm: LibraryViewModel, e: Editor, s: Settings) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (e.isNew) "New item" else "") },
+                title = { Text(if (e.isNew) "New item" else if (item.draft) "Draft" else "") },
                 navigationIcon = { IconButton(onClick = vm::closeEditor) { Icon(Icons.Filled.Close, "Close without saving") } },
                 actions = {
-                    if (!e.isNew) TextButton(onClick = { confirmDelete = true }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                    Button(onClick = vm::saveEditor, modifier = Modifier.padding(end = 8.dp)) { Text(if (e.isNew) "Add" else "Save") }
+                    if (!e.isNew) IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Filled.Delete, "Delete", tint = MaterialTheme.colorScheme.error) }
+                    if (item.draft) {
+                        TextButton(onClick = { vm.saveEditor() }) { Text("Keep draft") }
+                        Button(onClick = { vm.saveEditor(toLibrary = true) }, modifier = Modifier.padding(end = 8.dp)) { Text("Add") }
+                    } else {
+                        Button(onClick = { vm.saveEditor() }, modifier = Modifier.padding(end = 8.dp)) { Text(if (e.isNew) "Add" else "Save") }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
@@ -93,8 +99,10 @@ fun EditorScreen(vm: LibraryViewModel, e: Editor, s: Settings) {
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 )
             }
-            Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = vm::startCrop) { Text("Crop picture") }
+            if (item.photo.isNotBlank()) {
+                Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = vm::startCrop) { Text("Crop picture") }
+                }
             }
 
             // Title with search: the picture's text is a starting point, the internet fills the rest.
