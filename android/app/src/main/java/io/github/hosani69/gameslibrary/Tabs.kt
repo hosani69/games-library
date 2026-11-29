@@ -176,7 +176,7 @@ fun SettingsTab(vm: LibraryViewModel, s: Settings, modifier: Modifier, onBackup:
             }
             Spacer(Modifier.height(24.dp))
             Text(
-                "Free and private. Pictures are read on the phone (Google ML Kit), or by Google Gemini if you add an AI key. Details and covers from Wikipedia, Wikidata, " +
+                "Free and private. Pictures are read on the phone (Google ML Kit), or by Claude (Anthropic) if you add an API key. Details and covers from Wikipedia, Wikidata, " +
                     "Open Library and MusicBrainz. Rates by ExchangeRate-API (open.er-api.com).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -211,31 +211,32 @@ fun SettingsTab(vm: LibraryViewModel, s: Settings, modifier: Modifier, onBackup:
 
 
 
-/** Optional AI identification with the user's own free Google Gemini key, kept only on this phone. */
+/** Optional Claude (Anthropic API) with the user's own key, kept only on this phone. */
 @Composable
 private fun AiSection(vm: LibraryViewModel) {
     val key by vm.aiKey.collectAsState()
     var text by remember(key) { mutableStateOf(key) }
     val uri = LocalUriHandler.current
-    Section("AI identification") {
+    Section("Claude AI") {
         Text(
-            if (key.isBlank()) "Off. Pictures are read on the phone, one item per picture."
-            else "On. The AI names every item in a picture, several per photo, and they go to Drafts.",
+            if (key.isBlank()) "Off. Pictures are read on the phone."
+            else "On. Claude names the item in each picture, fills in its details and estimates its price.",
             fontWeight = FontWeight.Medium,
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "Optional and free: get a Google Gemini API key from Google AI Studio and paste it here. Pictures are then sent " +
-                "to Google to be identified. Google may use pictures sent with a free key to improve its services. " +
-                "The key stays on this phone and isn't put in backups.",
+            "Optional and paid per use: Claude is billed to your own Anthropic account, not free. As a rough guide, " +
+                "reading a picture costs about 3 US cents, and details with a price search about 10 to 20 cents per item. " +
+                "Pictures and titles are sent to Anthropic. The key stays on this phone and isn't put in backups. " +
+                "Without a key, the app stays free and reads pictures on the phone.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        TextButton(onClick = { uri.openUri("https://aistudio.google.com/apikey") }) { Text("Get a free key ↗") }
+        TextButton(onClick = { uri.openUri("https://platform.claude.com/settings/keys") }) { Text("Get an API key ↗") }
         OutlinedTextField(
             value = text,
             onValueChange = { text = it.trim() },
-            label = { Text("Gemini API key") },
+            label = { Text("Claude API key") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),

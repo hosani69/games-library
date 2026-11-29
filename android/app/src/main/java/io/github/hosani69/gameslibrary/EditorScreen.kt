@@ -41,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +64,8 @@ fun EditorScreen(vm: LibraryViewModel, e: Editor, s: Settings) {
     val uri = LocalUriHandler.current
     var cost by remember(item.id) { mutableStateOf(moneyText(item.cost)) }
     var shipping by remember(item.id) { mutableStateOf(moneyText(item.shipping)) }
-    var market by remember(item.id) { mutableStateOf(moneyText(item.market)) }
+    var market by remember(item.id, e.version) { mutableStateOf(moneyText(item.market)) }
+    val aiKey by vm.aiKey.collectAsState()
     var confirmDelete by remember { mutableStateOf(false) }
     var showMatches by remember(item.id) { mutableStateOf(false) }
     BackHandler(onBack = vm::closeEditor)
@@ -175,7 +177,16 @@ fun EditorScreen(vm: LibraryViewModel, e: Editor, s: Settings) {
                 val conv = if (item.currency != s.currency) " (${money(s.convert(item.total, item.currency), s.currency)})" else ""
                 Text("Total ${money(item.total, item.currency)}$conv", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            MoneyField("Market value (${s.currency})", market, Modifier.fillMaxWidth()) { v -> market = v; vm.edit { it.copy(market = parseMoney(v)) } }
+            MoneyField("Market value (${s.currency})", market, Modifier.fillMaxWidth()) { v -> market = v; vm.edit { it.copy(market = parseMoney(v), marketNote = "") } }
+            if (item.marketNote.isNotBlank()) {
+                Text(item.marketNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (aiKey.isNotBlank()) {
+                OutlinedButton(onClick = { vm.askClaude() }, enabled = !e.asking && item.title.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                    Text(if (e.asking) "Claude is finding details and the price…" else "Ask Claude for details and price")
+                }
+                if (e.asking) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
             TextButton(onClick = {
                 val q = URLEncoder.encode(listOf(item.title, item.platform).filter { it.isNotBlank() }.joinToString(" "), "UTF-8")
                 uri.openUri(
