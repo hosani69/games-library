@@ -24,6 +24,7 @@ data class Match(
     val criticScore: String = "",
     val criticSource: String = "",
     val ageRating: String = "",
+    val image: String = "",      // a picture of the item (usually the cover), from Wikipedia
 )
 
 /**
@@ -126,7 +127,7 @@ object Lookup {
         val q = URLEncoder.encode(query + hint, "UTF-8")
         val json = get(
             "https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrlimit=6" +
-                "&prop=description|pageprops&ppprop=wikibase_item&gsrsearch=$q"
+                "&prop=description|pageprops|pageimages&ppprop=wikibase_item&piprop=thumbnail&pithumbsize=800&pilicense=any&gsrsearch=$q"
         )
         val pages = json.optJSONObject("query")?.optJSONObject("pages") ?: return@withContext emptyList()
         pages.keys().asSequence().map { pages.getJSONObject(it) }.sortedBy { it.optInt("index") }.map { p ->
@@ -137,6 +138,7 @@ object Lookup {
                 kind = kindFrom(d),
                 info = d.replaceFirstChar { it.uppercase() },
                 wikidata = p.optJSONObject("pageprops")?.optString("wikibase_item").orEmpty(),
+                image = p.optJSONObject("thumbnail")?.optString("source").orEmpty(),
             )
         }.filterNot { it.info.contains("disambiguation", true) }.toList()
     }
@@ -186,6 +188,17 @@ object Lookup {
 
     private fun significant(s: String) =
         s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }.toSet()
+
+    /** Downloads a picture (a cover from Wikipedia); null if it fails. */
+    suspend fun download(url: String): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = 8000
+            c.readTimeout = 15000
+            c.setRequestProperty("User-Agent", AGENT)
+            try { c.inputStream.use { it.readBytes() } } finally { c.disconnect() }
+        }.getOrNull()
+    }
 
     private fun get(url: String): JSONObject {
         val c = URL(url).openConnection() as HttpURLConnection

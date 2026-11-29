@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -157,6 +160,8 @@ fun SettingsTab(vm: LibraryViewModel, s: Settings, modifier: Modifier, onBackup:
         }
         item {
             Spacer(Modifier.height(24.dp))
+            AiSection(vm)
+            Spacer(Modifier.height(24.dp))
             Section("Backup") {
                 Text(
                     "Your library lives only on this phone. Save a backup file (with photos) somewhere safe.",
@@ -171,7 +176,7 @@ fun SettingsTab(vm: LibraryViewModel, s: Settings, modifier: Modifier, onBackup:
             }
             Spacer(Modifier.height(24.dp))
             Text(
-                "Free and private. Pictures are read on the phone (Google ML Kit). Details from Wikipedia, Wikidata, " +
+                "Free and private. Pictures are read on the phone (Google ML Kit), or by Google Gemini if you add an AI key. Details and covers from Wikipedia, Wikidata, " +
                     "Open Library and MusicBrainz. Rates by ExchangeRate-API (open.er-api.com).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -205,3 +210,40 @@ fun SettingsTab(vm: LibraryViewModel, s: Settings, modifier: Modifier, onBackup:
 
 
 
+
+/** Optional AI identification with the user's own free Google Gemini key, kept only on this phone. */
+@Composable
+private fun AiSection(vm: LibraryViewModel) {
+    val key by vm.aiKey.collectAsState()
+    var text by remember(key) { mutableStateOf(key) }
+    val uri = LocalUriHandler.current
+    Section("AI identification") {
+        Text(
+            if (key.isBlank()) "Off. Pictures are read on the phone, one item per picture."
+            else "On. The AI names every item in a picture, several per photo, and they go to Drafts.",
+            fontWeight = FontWeight.Medium,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Optional and free: get a Google Gemini API key from Google AI Studio and paste it here. Pictures are then sent " +
+                "to Google to be identified. Google may use pictures sent with a free key to improve its services. " +
+                "The key stays on this phone and isn't put in backups.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = { uri.openUri("https://aistudio.google.com/apikey") }) { Text("Get a free key ↗") }
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it.trim() },
+            label = { Text("Gemini API key") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = { vm.setAiKey(text) }, enabled = text != key && text.isNotBlank(), modifier = Modifier.weight(1f)) { Text("Save key") }
+            OutlinedButton(onClick = { text = ""; vm.setAiKey("") }, enabled = key.isNotBlank(), modifier = Modifier.weight(1f)) { Text("Turn off") }
+        }
+    }
+}

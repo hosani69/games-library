@@ -146,6 +146,8 @@ fun LibraryTab(
     onQuery: (String) -> Unit,
     onFilters: (Filters) -> Unit,
     onOpen: (Item) -> Unit,
+    drafts: Int = 0,
+    onDrafts: () -> Unit = {},
 ) {
     var showFilters by remember { mutableStateOf(false) }
     var showView by remember { mutableStateOf(false) }
@@ -163,6 +165,16 @@ fun LibraryTab(
             shape = RoundedCornerShape(28.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
+        if (drafts > 0) {
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp, 10.dp, 16.dp, 0.dp).clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer).clickable(onClick = onDrafts).padding(14.dp, 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Drafts · $drafts to check", Modifier.weight(1f), fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                Text("Review ›", color = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { showFilters = true }) { Text(if (filters.count > 0) "Filter · ${filters.count}" else "Filter") }
             TextButton(onClick = { showView = true }) { Text("Sort & view") }
@@ -172,7 +184,7 @@ fun LibraryTab(
         if (count == 0) {
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    if (items.isEmpty()) "Add your first item with the camera or a picture from your gallery.\nOne item per picture."
+                    if (items.isEmpty()) "Add your first item with the camera, pictures from your gallery, or a list (Upload › List of items)."
                     else "Nothing matches your search or filters.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge,
