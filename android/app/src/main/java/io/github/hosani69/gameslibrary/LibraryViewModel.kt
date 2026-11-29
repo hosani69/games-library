@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -25,6 +24,8 @@ data class Editor(
     val matches: List<Match> = emptyList(),
     val searching: Boolean = false,
     val startPhoto: String = item.photo, // the photo when the editor opened, to tidy up after cropping
+    val asking: Boolean = false,         // Claude is looking up details and the price
+    val version: Int = 0,                // bumped when the item changes outside the editor's fields
 )
 
 sealed interface Capture {
@@ -56,7 +57,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message
 
-    private var searchJob: Job? = null
+    private var searchJob: kotlinx.coroutines.Job? = null
+
+    private val _aiKey = MutableStateFlow(library.loadAiKey())
+    val aiKey: StateFlow<String> = _aiKey
 
     init {
         // Refresh exchange rates once a day when online.
@@ -82,53 +86,48 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Reads a picture. One item opens in the editor for checking; when the AI finds several,
-     * they all go to Drafts.
-     */
+    /** Reads a picture (one item per picture) and opens it in the editor for checking. */
     fun process(photoFile: File) {
         _capture.value = Capture.Working("Reading the picture…")
         viewModelScope.launch {
             try {
-                val found = recognize(photoFile) { _capture.value = Capture.Working(it) }
-                if (found.size == 1) {
-                    val (item, matches) = found[0]
-                    _editor.value = Editor(item, isNew = true, matches = matches)
-                    _capture.value = Capture.Idle
-                    if (item.title.isBlank()) _message.value = "Couldn't read a title. Type it and tap Search."
-                    else if (matches.isEmpty()) _message.value = "No match online. Check the title and tap Search."
-                } else {
-                    save(_items.value + found.map { it.first.asDraft() })
-                    _capture.value = Capture.Idle
-                    _showDrafts.value = true
-                    _message.value = "Found ${found.size} items. Check them here, then add them to your library."
-                }
+                val (item, matches) = recognize(photoFile) { _capture.value = Capture.Working(it) }
+                _editor.value = Editor(item, isNew = true, matches = matches)
+                _capture.value = Capture.Idle
+                if (item.title.isBlank()) _message.value = "Couldn't read a title. Type it and tap Search."
+                else if (aiKey.value.isNotBlank()) askClaude(overwrite = false)
+                else if (matches.isEmpty()) _message.value = "No match online. Check the title and tap Search."
             } catch (e: Exception) {
                 _capture.value = Capture.Failed("Couldn't read that picture. Try again with more light.")
             }
         }
     }
 
-    /** Batch upload: every item found in the pictures goes to Drafts, to check and add. */
+    /** Batch upload: one item per picture, all going to Drafts to check and add. */
     fun processBatch(uris: List<Uri>) {
         if (uris.size == 1) return processPicked(uris[0])
         viewModelScope.launch {
             var added = 0
             var failed = 0
+            val newIds = mutableListOf<String>()
             uris.forEachIndexed { i, uri ->
                 val step = "Picture ${i + 1} of ${uris.size}"
                 _capture.value = Capture.Working("$step…")
                 val file = File(newCaptureFile().parentFile, "batch-$i.jpg")
                 runCatching {
                     if (!withContext(Dispatchers.IO) { copy(uri, file) }) error("unreadable")
-                    val found = recognize(file) { _capture.value = Capture.Working("$step · $it") }
-                    save(_items.value + found.map { it.first.asDraft() })
-                    added += found.size
+                    val (item, _) = recognize(file) { _capture.value = Capture.Working("$step · $it") }
+                    val draft = item.asDraft()
+                    save(_items.value + draft)
+                    if (draft.title != "Untitled") newIds += draft.id
+                    added++
                 }.onFailure { failed++ }
                 file.delete()
             }
             _capture.value = Capture.Idle
             if (added > 0) _showDrafts.value = true
+            // With Claude, details and prices are filled in afterwards, one item at a time.
+            if (aiKey.value.isNotBlank() && newIds.isNotEmpty()) enqueue(newIds.map { FillJob(it, null, wiki = false, claude = true) })
             _message.value = "Added $added item${if (added == 1) "" else "s"} to Drafts" +
                 (if (failed > 0) ", $failed picture${if (failed == 1) "" else "s"} couldn't be read" else "") + "."
         }
@@ -143,45 +142,41 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }.isSuccess
 
     /**
-     * Reads the picture and fills in the details from free public sources. With an AI key the AI
-     * names every item in the picture (each gets its own square image); otherwise, or if the AI
-     * fails, the picture is read on the phone as one item.
+     * Reads the picture and fills in the details from free public sources. With a Claude key,
+     * Claude names the item and finds where it is in the picture; otherwise, or if that fails,
+     * the picture is read on the phone.
      */
-    private suspend fun recognize(photoFile: File, progress: (String) -> Unit): List<Pair<Item, List<Match>>> {
+    private suspend fun recognize(photoFile: File, progress: (String) -> Unit): Pair<Item, List<Match>> {
         val photo = withContext(Dispatchers.Default) { Recognizer.loadUpright(photoFile) }
         photoFile.delete()
-        val key = _aiKey.value
+        val key = aiKey.value
         if (key.isNotBlank()) {
-            progress("AI is looking at the picture…")
-            val spotted = try {
-                Ai.identify(photo, key)
+            progress("Claude is looking at the picture…")
+            try {
+                return fromClaude(photo, key)
             } catch (e: AiException) {
                 _message.value = "${e.message} Read on the phone instead."
-                null
-            }
-            if (!spotted.isNullOrEmpty()) {
-                return spotted.mapIndexed { i, s ->
-                    progress(if (spotted.size > 1) "Looking up ${i + 1} of ${spotted.size}…" else "Searching the internet…")
-                    fromAi(photo, s)
-                }
             }
         }
-        return listOf(onPhone(photo, progress))
+        return onPhone(photo, progress)
     }
 
-    /** An item the AI named: its own square image cut from the picture, then the details from the internet. */
-    private suspend fun fromAi(photo: Bitmap, s: Spotted): Pair<Item, List<Match>> {
+    /** An item Claude named: the square image is cut around it, then the details come from the internet. */
+    private suspend fun fromClaude(photo: Bitmap, key: String): Pair<Item, List<Match>> {
+        val sent = Recognizer.fit(photo, 1568)
+        val jpeg = withContext(Dispatchers.Default) {
+            java.io.ByteArrayOutputStream().also { sent.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        }
+        val s = Claude.identify(jpeg, sent.width, sent.height, key)
         val id = UUID.randomUUID().toString()
         val name = "$id.jpg"
         val original = "${id}_orig.jpg"
         withContext(Dispatchers.Default) {
-            val square = s.box?.let { b ->
-                val top = b[0] / 1000f * photo.height
-                val left = b[1] / 1000f * photo.width
-                val bottom = b[2] / 1000f * photo.height
-                val right = b[3] / 1000f * photo.width
-                val side = maxOf(right - left, bottom - top) * 1.08f
-                Recognizer.cropSquare(photo, (left + right - side) / 2, (top + bottom - side) / 2, side)
+            val square = s.box?.let { (l, t, r, b) ->
+                // The box is in the pixels of the picture Claude saw; scale it to the full picture.
+                val f = photo.width.toFloat() / sent.width
+                val side = maxOf(r - l, b - t) * f * 1.08f
+                Recognizer.cropSquare(photo, (l + r) * f / 2 - side / 2, (t + b) * f / 2 - side / 2, side)
             } ?: Recognizer.square(photo)
             savePhoto(square, File(library.photos, name))
             savePhoto(Recognizer.fit(photo, 1600), File(library.photos, original))
@@ -190,7 +185,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             title = s.title, kind = s.kind ?: Kind.GAME, platform = normalizePlatform(s.platform), released = s.year,
         )
         val matches = runCatching { Lookup.search(s.title, s.kind) }.getOrDefault(emptyList())
-        // The AI's title is kept; the first match only fills the details when it is about the same thing.
+        // Claude's title is kept; the first match only fills the details when it is about the same thing.
         matches.firstOrNull { related(it.title, s.title) }?.let {
             item = fill(item, Lookup.details(it), keepKind = s.kind != null).copy(title = s.title)
         }
@@ -240,7 +235,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /** "Looking up 3 of 20" while an imported list is being filled in from the internet. */
     private val _draftStatus = MutableStateFlow<String?>(null)
     val draftStatus: StateFlow<String?> = _draftStatus
-    private var lookupJob: Job? = null
+    private var lookupJob: kotlinx.coroutines.Job? = null
 
     fun importFile(uri: Uri) = viewModelScope.launch {
         val text = withContext(Dispatchers.IO) {
@@ -270,26 +265,112 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         save(_items.value + drafts)
         _showDrafts.value = true
         _message.value = "Imported ${drafts.size} item${if (drafts.size == 1) "" else "s"} to Drafts"
-        lookUp(drafts.zip(entries) { d, e -> d.id to e.kind })
+        enqueue(drafts.zip(entries) { d, e -> FillJob(d.id, e.kind, wiki = true, claude = false) })
     }
 
-    /** Fills in imported drafts one at a time, so the free sources aren't flooded. */
-    private fun lookUp(ids: List<Pair<String, Kind?>>) {
-        val previous = lookupJob
+    /** One item to fill in: from Wikipedia/Wikidata ([wiki]) and/or Claude's web search ([claude]). */
+    private data class FillJob(val id: String, val kind: Kind?, val wiki: Boolean, val claude: Boolean)
+
+    private val queue = ArrayDeque<FillJob>()
+    private var queued = 0
+    private var done = 0
+
+    /** Fills in drafts one at a time in the background, so the free sources aren't flooded. */
+    private fun enqueue(jobs: List<FillJob>) {
+        queue.addAll(jobs)
+        queued += jobs.size
+        if (lookupJob?.isActive == true) { status(); return }
         lookupJob = viewModelScope.launch {
-            previous?.join()
-            ids.forEachIndexed { i, (id, kind) ->
-                _draftStatus.value = "Looking up ${i + 1} of ${ids.size}…"
-                val item = _items.value.firstOrNull { it.id == id } ?: return@forEachIndexed
-                val match = runCatching { Lookup.search(item.title, kind).firstOrNull() }.getOrNull() ?: return@forEachIndexed
-                val full = runCatching { Lookup.details(match) }.getOrDefault(match)
-                val photo = if (full.image.isNotBlank()) cover(full.image, id) else ""
-                val current = _items.value.firstOrNull { it.id == id } ?: return@forEachIndexed
-                if (_editor.value?.item?.id == id) return@forEachIndexed // being edited by hand; leave it
-                update(fill(current, full, keepKind = kind != null).let { if (photo.isNotBlank() && it.photo.isBlank()) it.copy(photo = photo, original = photo) else it })
+            while (true) {
+                val job = queue.removeFirstOrNull() ?: break
+                status()
+                runCatching { fillIn(job) }
+                done++
             }
+            queued = 0
+            done = 0
             _draftStatus.value = null
         }
+    }
+
+    private fun status() {
+        _draftStatus.value = "Filling in details · ${minOf(done + 1, queued)} of $queued…"
+    }
+
+    private suspend fun fillIn(job: FillJob) {
+        val id = job.id
+        if (job.wiki) {
+            val item = _items.value.firstOrNull { it.id == id } ?: return
+            val match = runCatching { Lookup.search(item.title, job.kind).firstOrNull() }.getOrNull()
+            if (match != null) {
+                val full = runCatching { Lookup.details(match) }.getOrDefault(match)
+                val photo = if (full.image.isNotBlank()) cover(full.image, id) else ""
+                val current = _items.value.firstOrNull { it.id == id } ?: return
+                if (_editor.value?.item?.id != id) { // being edited by hand; leave it
+                    update(fill(current, full, keepKind = job.kind != null).let { if (photo.isNotBlank() && it.photo.isBlank()) it.copy(photo = photo, original = photo) else it })
+                }
+            }
+        }
+        if (job.claude && aiKey.value.isNotBlank()) {
+            val item = _items.value.firstOrNull { it.id == id } ?: return
+            val d = try {
+                Claude.details(item, _settings.value.currency, aiKey.value)
+            } catch (e: AiException) {
+                _message.value = e.message
+                return
+            }
+            val current = _items.value.firstOrNull { it.id == id } ?: return
+            if (_editor.value?.item?.id != id) update(applyAi(current, d, overwrite = false))
+        }
+    }
+
+    /** Claude's details and price, filling the gaps (or replacing them when [overwrite]). */
+    private fun applyAi(item: Item, d: AiDetails, overwrite: Boolean): Item {
+        fun pick(old: String, new: String) = if (new.isNotBlank() && (overwrite || old.isBlank())) new else old
+        val price = d.market != null && (overwrite || item.market == null)
+        return item.copy(
+            title = if (overwrite || item.title.isBlank()) d.title.ifBlank { item.title } else item.title,
+            info = pick(item.info, d.info),
+            creator = pick(item.creator, d.creator),
+            publisher = pick(item.publisher, d.publisher),
+            released = pick(item.released, d.released),
+            genre = pick(item.genre, d.genre),
+            criticScore = pick(item.criticScore, d.criticScore),
+            criticSource = if (d.criticScore.isNotBlank() && (overwrite || item.criticScore.isBlank())) d.criticSource else item.criticSource,
+            ageRating = pick(item.ageRating, d.ageRating),
+            market = if (price) d.market else item.market,
+            marketNote = if (price) "Estimate by Claude" + d.marketNote.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty() else item.marketNote,
+        )
+    }
+
+    /** In the editor: asks Claude for the item's details and current price. */
+    fun askClaude(overwrite: Boolean = true) {
+        val e = _editor.value ?: return
+        val key = aiKey.value
+        if (key.isBlank()) { _message.value = "Add your Claude API key in Settings first"; return }
+        if (e.item.title.isBlank()) { _message.value = "Type a title first"; return }
+        _editor.value = e.copy(asking = true)
+        viewModelScope.launch {
+            try {
+                val d = Claude.details(e.item, _settings.value.currency, key)
+                _editor.update { cur ->
+                    if (cur == null || cur.item.id != e.item.id) cur
+                    else cur.copy(item = applyAi(cur.item, d, overwrite), asking = false, version = cur.version + 1)
+                }
+                _message.value = d.market?.let { "Claude estimates ${money(it, _settings.value.currency)}" } ?: "Details filled in by Claude"
+            } catch (x: AiException) {
+                _editor.update { it?.copy(asking = false) }
+                _message.value = x.message
+            }
+        }
+    }
+
+    /** In Drafts: asks Claude for details and prices of every draft. */
+    fun askClaudeForDrafts() {
+        if (aiKey.value.isBlank()) { _message.value = "Add your Claude API key in Settings first"; return }
+        val waiting = queue.map { it.id }.toSet()
+        val ids = _items.value.filter { it.draft && it.id !in waiting }.map { it.id }
+        enqueue(ids.map { FillJob(it, null, wiki = false, claude = true) })
     }
 
     /** Downloads a cover and saves it as the item's square picture; returns the file name or "". */
@@ -324,15 +405,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         save(_items.value.filterNot { it.draft })
     }
 
-    /* ---------- AI ---------- */
-
-    private val _aiKey = MutableStateFlow(library.loadAiKey())
-    val aiKey: StateFlow<String> = _aiKey
+    /* ---------- Claude ---------- */
 
     fun setAiKey(key: String) {
         _aiKey.value = key.trim()
         viewModelScope.launch(Dispatchers.IO) { library.saveAiKey(key) }
-        _message.value = if (key.isBlank()) "AI turned off. Pictures are read on the phone." else "AI key saved"
+        _message.value = if (key.isBlank()) "Claude turned off. Pictures are read on the phone." else "Claude API key saved"
     }
 
     fun dismissFailure() { _capture.value = Capture.Idle }

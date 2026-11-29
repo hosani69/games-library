@@ -51,6 +51,11 @@ android {
     buildFeatures {
         compose = true
     }
+    packaging {
+        resources {
+            excludes += setOf("META-INF/versions/**", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/DEPENDENCIES", "META-INF/INDEX.LIST")
+        }
+    }
 }
 
 dependencies {
@@ -70,4 +75,7 @@ dependencies {
     // On-device recognition: reads the text on the item and what it looks like. Free, no account.
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:image-labeling:17.0.9")
+
+    // Optional Claude AI with the user's own Anthropic API key (official Anthropic Java SDK).
+    implementation("com.anthropic:anthropic-java:3.13.0")
 }

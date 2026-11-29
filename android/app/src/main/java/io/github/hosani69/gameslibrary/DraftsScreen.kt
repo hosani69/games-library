@@ -43,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,7 @@ fun DraftsScreen(
     onClose: () -> Unit,
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+    val aiKey by vm.aiKey.collectAsState()
     BackHandler(onBack = onClose)
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -90,7 +92,7 @@ fun DraftsScreen(
                 Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            "No drafts.\nImport a list of items, or upload pictures. New items wait here until you add them to your library.",
+                            "No drafts.\nImport a list of items, or upload several pictures. New items wait here until you add them to your library.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
@@ -111,6 +113,11 @@ fun DraftsScreen(
                 Button(onClick = vm::approveAll, modifier = Modifier.weight(1f)) { Text("Add all to library") }
                 OutlinedButton(onClick = { confirmClear = true }) { Text("Delete all") }
             }
+            if (aiKey.isNotBlank()) {
+                OutlinedButton(onClick = vm::askClaudeForDrafts, enabled = status == null, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    Text("Ask Claude for details and prices (${drafts.size})")
+                }
+            }
             LazyColumn(contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 32.dp)) {
                 items(drafts, key = { it.id }) { item ->
                     Row(Modifier.fillMaxWidth().clickable { vm.open(item) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -124,7 +131,8 @@ fun DraftsScreen(
                         Column(Modifier.weight(1f)) {
                             Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                             Text(
-                                listOf(item.kind.label, item.platform.takeIf { it != MISC_PLATFORM }.orEmpty(), item.released.take(4))
+                                listOf(item.kind.label, item.platform.takeIf { it != MISC_PLATFORM }.orEmpty(), item.released.take(4),
+                                    item.market?.let { "≈ " + money(it, vm.settings.value.currency) }.orEmpty())
                                     .filter { it.isNotBlank() }.joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -82,7 +82,8 @@ data class Item(
     val criticSource: String = "", // e.g. "Metacritic"
     val ageRating: String = "",  // e.g. "PEGI 12"
     val myRating: Int = 0,       // personal rating, 0 (none) to 5 stars
-    val draft: Boolean = false,  // imported or found by the AI, waiting to be checked before it joins the library
+    val draft: Boolean = false,  // imported or uploaded in a batch, waiting to be checked before it joins the library
+    val marketNote: String = "", // where the market value came from, e.g. "Estimate by Claude · PriceCharting"
 ) {
     /** What was paid including shipping, in the currency it was paid in. */
     val total: Double get() = (cost ?: 0.0) + (shipping ?: 0.0)
@@ -96,7 +97,7 @@ data class Item(
         .put("creator", creator).put("publisher", publisher).put("released", released).put("genre", genre)
         .put("original", original).put("criticScore", criticScore).put("criticSource", criticSource)
         .put("ageRating", ageRating).put("myRating", myRating)
-        .put("draft", draft)
+        .put("draft", draft).put("marketNote", marketNote)
 
     companion object {
         fun fromJson(o: JSONObject) = Item(
@@ -123,6 +124,7 @@ data class Item(
             ageRating = o.optString("ageRating"),
             myRating = o.optInt("myRating").coerceIn(0, 5),
             draft = o.optBoolean("draft"),
+            marketNote = o.optString("marketNote"),
         )
     }
 }
@@ -155,9 +157,12 @@ class Library(private val context: Context) {
     /** The item's picture, or null when it has none yet (an imported item without a cover). */
     fun photoFile(item: Item): File? = item.photo.takeIf { it.isNotBlank() }?.let { File(photos, it) }
 
-    // The AI key stays on this phone only and is never written into backups.
-    private val aiKeyFile = File(context.filesDir, "ai-key.txt")
-    fun loadAiKey(): String = runCatching { aiKeyFile.readText().trim() }.getOrDefault("")
+    // The Claude API key stays on this phone only and is never written into backups.
+    private val aiKeyFile = File(context.filesDir, "claude-key.txt")
+    fun loadAiKey(): String {
+        File(context.filesDir, "ai-key.txt").delete() // the old Gemini key, no longer used
+        return runCatching { aiKeyFile.readText().trim() }.getOrDefault("")
+    }
     fun saveAiKey(key: String) { if (key.isBlank()) aiKeyFile.delete() else aiKeyFile.writeText(key.trim()) }
 
     /** Writes a zip with the library and all photos to a file the user picked. */
