@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.AccountBox
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,7 +60,9 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.time.LocalDate
 
-private enum class Tab(val label: String) { LIBRARY("Library"), ANALYTICS("Analytics"), SETTINGS("Settings") }
+private enum class Tab(val label: String, val short: String = label) {
+    LIBRARY("Library"), PHOTOS("Missing images", "No image"), ANALYTICS("Analytics"), SETTINGS("Settings"),
+}
 
 @Composable
 fun App(vm: LibraryViewModel = viewModel()) {
@@ -79,6 +84,7 @@ private fun Content(vm: LibraryViewModel) {
     val library = remember(items) { items.filterNot { it.draft } }
     val collection = remember(library) { library.filter { it.status.inCollection } }
     val drafts = remember(items) { items.filter { it.draft } }
+    val missing = remember(library) { missingImages(library, vm::hasPhoto) }
     var importing by remember { mutableStateOf(false) }
     var uploadMenu by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
@@ -108,6 +114,14 @@ private fun Content(vm: LibraryViewModel) {
     }
     val reportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
         if (uri != null) vm.exportReport(uri)
+    }
+
+    // The Missing images tab is there only while some items have no picture.
+    LaunchedEffect(missing.isEmpty(), tab) {
+        if (tab == Tab.PHOTOS && missing.isEmpty()) {
+            tab = Tab.LIBRARY
+            snackbar.showSnackbar("Every item has a picture now.")
+        }
     }
 
     LaunchedEffect(message) {
@@ -162,21 +176,24 @@ private fun Content(vm: LibraryViewModel) {
                 },
                 bottomBar = {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-                        Tab.entries.forEach { t ->
+                        Tab.entries.filter { it != Tab.PHOTOS || missing.isNotEmpty() }.forEach { t ->
                             NavigationBarItem(
                                 selected = tab == t,
                                 onClick = { tab = t },
                                 icon = {
-                                    Icon(
-                                        when (t) {
-                                            Tab.LIBRARY -> Icons.Filled.Home
-                                            Tab.ANALYTICS -> Icons.AutoMirrored.Filled.List
-                                            Tab.SETTINGS -> Icons.Filled.Settings
-                                        },
-                                        contentDescription = null,
-                                    )
+                                    BadgedBox(badge = { if (t == Tab.PHOTOS) Badge { Text(missingCount(missing)) } }) {
+                                        Icon(
+                                            when (t) {
+                                                Tab.LIBRARY -> Icons.Filled.Home
+                                                Tab.PHOTOS -> Icons.Filled.AccountBox
+                                                Tab.ANALYTICS -> Icons.AutoMirrored.Filled.List
+                                                Tab.SETTINGS -> Icons.Filled.Settings
+                                            },
+                                            contentDescription = null,
+                                        )
+                                    }
                                 },
-                                label = { Text(t.label) },
+                                label = { Text(t.short, maxLines = 1) },
                                 colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.secondaryContainer),
                             )
                         }
@@ -216,6 +233,7 @@ private fun Content(vm: LibraryViewModel) {
                         onQuery = { query = it }, onFilters = { filters = it }, onOpen = vm::open,
                         onDrafts = { vm.setShowDrafts(true) },
                     )
+                    Tab.PHOTOS -> PhotosTab(vm, missing, settings, m)
                     Tab.ANALYTICS -> AnalyticsTab(collection, settings, m, onExport = { reportLauncher.launch("collector-inventory-report-${LocalDate.now()}.csv") })
                     Tab.SETTINGS -> SettingsTab(
                         vm, settings, m,
@@ -250,4 +268,10 @@ private fun FailedScreen(message: String, onRetry: () -> Unit, onClose: () -> Un
             TextButton(onClick = onClose) { Text("Cancel") }
         }
     }
+}
+
+/** The badge on the Missing images tab: items in the collection without a picture, or all of them if none. */
+private fun missingCount(missing: List<Item>): String {
+    val n = missing.count { it.status.inCollection }.takeIf { it > 0 } ?: missing.size
+    return if (n > 999) "999+" else n.toString()
 }

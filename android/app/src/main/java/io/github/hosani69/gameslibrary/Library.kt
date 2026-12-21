@@ -37,6 +37,12 @@ enum class Group(val label: String) {
     STATUS("Status"), SOURCE("Bought from"),
 }
 
+/** Order of the items on the Missing images tab. */
+enum class PhotoSort(val label: String) {
+    LIST_NO("List number"), TITLE_AZ("Title A–Z"), TITLE_ZA("Title Z–A"), NEWEST("Newest added"), OLDEST("Oldest added"),
+    PLATFORM("Platform"), TYPE("Type"), PAID_HIGH("Paid: high to low"), RELEASE_NEW("Release: newest"),
+}
+
 enum class AppTheme(val label: String) { MONO("Mono"), OCEAN("Ocean"), FOREST("Forest"), SUNSET("Sunset") }
 
 /** The platforms offered in the drop-down. "Misc" is the default for anything else. */
@@ -203,6 +209,8 @@ class Library(private val context: Context) {
     }
 
     /** The item's picture, or null when it has none yet (an imported item without a cover). */
+    fun hasPhoto(item: Item): Boolean = item.photo.isNotBlank() && File(photos, item.photo).isFile
+
     fun photoFile(item: Item): File? = item.photo.takeIf { it.isNotBlank() }?.let { File(photos, it) }
 
     // The Claude API key stays on this phone only and is never written into backups.
@@ -283,6 +291,7 @@ data class Settings(
     val group: Group = Group.NONE,
     val view: ViewMode = ViewMode.GRID,
     val theme: AppTheme = AppTheme.MONO,
+    val photoSort: PhotoSort = PhotoSort.LIST_NO,
 ) {
     fun rate(code: String): Double = rates[code] ?: 1.0
 
@@ -292,6 +301,7 @@ data class Settings(
 
     fun toJson(): JSONObject = JSONObject().put("currency", currency).put("ratesDate", ratesDate)
         .put("sort", sort.name).put("group", group.name).put("view", view.name).put("theme", theme.name)
+        .put("photoSort", photoSort.name)
         .put("rates", JSONObject().apply { rates.forEach { (k, v) -> put(k, v) } })
 
     companion object {
@@ -303,6 +313,7 @@ data class Settings(
                 o.optString("currency").ifBlank { DEFAULT_CURRENCY }, rates, o.optString("ratesDate"),
                 enumOr(o.optString("sort"), Sort.NEWEST), enumOr(o.optString("group"), Group.NONE),
                 enumOr(o.optString("view"), ViewMode.GRID), enumOr(o.optString("theme"), AppTheme.MONO),
+                photoSort = enumOr(o.optString("photoSort"), PhotoSort.LIST_NO),
             )
         }
     }
