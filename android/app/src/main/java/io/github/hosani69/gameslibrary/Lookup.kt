@@ -33,7 +33,7 @@ data class Match(
  * MusicBrainz for soundtracks.
  */
 object Lookup {
-    private const val AGENT = "GamesLibrary/1.2 (https://github.com/hosani69/games-library)"
+    private const val AGENT = "CollectorInventory/1.2 (https://github.com/hosani69/games-library)"
 
     suspend fun search(query: String, kind: Kind?): List<Match> = coroutineScope {
         if (query.length < 2) return@coroutineScope emptyList()
