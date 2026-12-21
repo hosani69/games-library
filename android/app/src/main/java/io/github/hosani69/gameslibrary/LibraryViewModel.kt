@@ -34,6 +34,9 @@ sealed interface Capture {
     data class Failed(val message: String) : Capture
 }
 
+/** A picture taken on the Missing images tab, waiting to be confirmed. */
+data class PhotoShot(val itemId: String, val full: Bitmap, val square: Bitmap)
+
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val library = Library(app)
     private val saveLock = Mutex()
@@ -68,6 +71,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun photoOf(item: Item) = library.photoFile(item)
+
+    fun hasPhoto(item: Item) = library.hasPhoto(item)
 
     fun newCaptureFile(): File =
         File(getApplication<Application>().cacheDir, "captures").apply { mkdirs() }.let { File(it, "capture.jpg") }
@@ -467,6 +472,72 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         _editor.value = null
     }
 
+    /* ---------- Missing images ---------- */
+
+    private val _shot = MutableStateFlow<PhotoShot?>(null)
+    val shot: StateFlow<PhotoShot?> = _shot
+
+    private val _shotWorking = MutableStateFlow(false)
+    val shotWorking: StateFlow<Boolean> = _shotWorking
+
+    /** Reads a camera photo for an item that has no image. Nothing is saved until it is confirmed. */
+    fun readShot(itemId: String, file: File) {
+        _shotWorking.value = true
+        viewModelScope.launch {
+            val shot = withContext(Dispatchers.Default) {
+                runCatching { Recognizer.loadUpright(file).let { PhotoShot(itemId, it, Recognizer.square(it)) } }.getOrNull()
+            }
+            file.delete()
+            _shot.value = shot
+            _shotWorking.value = false
+            if (shot == null) _message.value = "Couldn't open that picture. Try again."
+        }
+    }
+
+    /** The same, for a picture chosen from the gallery. */
+    fun readShot(itemId: String, uri: Uri) {
+        val target = newCaptureFile()
+        _shotWorking.value = true
+        viewModelScope.launch {
+            if (withContext(Dispatchers.IO) { copy(uri, target) }) readShot(itemId, target)
+            else { _shotWorking.value = false; _message.value = "Couldn't open that picture." }
+        }
+    }
+
+    fun rotateShot() {
+        val s = _shot.value ?: return
+        val turned = Bitmap.createBitmap(s.full, 0, 0, s.full.width, s.full.height, android.graphics.Matrix().apply { postRotate(90f) }, true)
+        _shot.value = s.copy(full = turned, square = Recognizer.square(turned))
+    }
+
+    fun cropShot(left: Float, top: Float, side: Float) {
+        val s = _shot.value ?: return
+        _shot.value = s.copy(square = Recognizer.cropSquare(s.full, left, top, side))
+    }
+
+    fun discardShot() { _shot.value = null }
+
+    /** Saves the confirmed picture as the item's image; the next item without one then comes up. */
+    fun confirmShot() {
+        val s = _shot.value ?: return
+        val item = _items.value.firstOrNull { it.id == s.itemId } ?: run { _shot.value = null; return }
+        _shotWorking.value = true
+        viewModelScope.launch {
+            val stamp = System.currentTimeMillis()
+            val name = "${item.id}_$stamp.jpg"
+            val original = "${item.id}_orig_$stamp.jpg"
+            withContext(Dispatchers.Default) {
+                savePhoto(s.square, File(library.photos, name))
+                savePhoto(Recognizer.fit(s.full, 1600), File(library.photos, original))
+            }
+            listOf(item.photo, item.original).filter { it.isNotBlank() }.distinct().forEach { File(library.photos, it).delete() }
+            val current = _items.value.firstOrNull { it.id == item.id }
+            if (current != null) update(current.copy(photo = name, original = original))
+            _shot.value = null
+            _shotWorking.value = false
+        }
+    }
+
     /* ---------- Cropping ---------- */
 
     /** Opens the crop screen on the full original picture (or the current square for older items). */
@@ -588,6 +659,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun setGroup(v: Group) = setSettings(_settings.value.copy(group = v))
     fun setView(v: ViewMode) = setSettings(_settings.value.copy(view = v))
     fun setTheme(v: AppTheme) = setSettings(_settings.value.copy(theme = v))
+    fun setPhotoSort(v: PhotoSort) = setSettings(_settings.value.copy(photoSort = v))
 
     fun setRate(code: String, perMain: Double) {
         val s = _settings.value
