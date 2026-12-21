@@ -77,6 +77,7 @@ private fun Content(vm: LibraryViewModel) {
     val showDrafts by vm.showDrafts.collectAsState()
     val draftStatus by vm.draftStatus.collectAsState()
     val library = remember(items) { items.filterNot { it.draft } }
+    val collection = remember(library) { library.filter { it.status.inCollection } }
     val drafts = remember(items) { items.filter { it.draft } }
     var importing by remember { mutableStateOf(false) }
     var uploadMenu by remember { mutableStateOf(false) }
@@ -147,9 +148,9 @@ private fun Content(vm: LibraryViewModel) {
                         title = {
                             Column {
                                 Text(tab.label, fontWeight = FontWeight.SemiBold)
-                                if (tab == Tab.LIBRARY && library.isNotEmpty()) {
+                                if (tab == Tab.LIBRARY && collection.isNotEmpty()) {
                                     Text(
-                                        "${library.size} items · ${money(library.sumOf { settings.convert(it.total, it.currency) }, settings.currency)}",
+                                        "${collection.sumOf { it.quantity }} items · ${money(collection.sumOf { settings.convert(it.total, it.currency) }, settings.currency)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -215,7 +216,7 @@ private fun Content(vm: LibraryViewModel) {
                         onQuery = { query = it }, onFilters = { filters = it }, onOpen = vm::open,
                         onDrafts = { vm.setShowDrafts(true) },
                     )
-                    Tab.ANALYTICS -> AnalyticsTab(library, settings, m, onExport = { reportLauncher.launch("games-library-report-${LocalDate.now()}.csv") })
+                    Tab.ANALYTICS -> AnalyticsTab(collection, settings, m, onExport = { reportLauncher.launch("games-library-report-${LocalDate.now()}.csv") })
                     Tab.SETTINGS -> SettingsTab(
                         vm, settings, m,
                         onBackup = { backupLauncher.launch("games-library-backup-${LocalDate.now()}.zip") },

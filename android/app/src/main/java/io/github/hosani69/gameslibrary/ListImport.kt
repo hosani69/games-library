@@ -112,9 +112,10 @@ object ListImport {
         if (v.isBlank()) return null
         return when {
             v.startsWith("game") || v == "video game" -> Kind.GAME
-            v.startsWith("console") || v.startsWith("system") -> Kind.CONSOLE
+            v.startsWith("console") || v.startsWith("system") || v.startsWith("computer") || v.startsWith("handheld") -> Kind.CONSOLE
+            v.startsWith("figure") || v.startsWith("statue") || v.startsWith("amiibo") -> Kind.FIGURE
             v.startsWith("ost") || v.startsWith("sound") || v.startsWith("music") || v.startsWith("vinyl") || v.startsWith("album") -> Kind.OST
-            v.startsWith("book") || v.startsWith("manga") || v.startsWith("novel") || v.startsWith("comic") -> Kind.BOOK
+            v.startsWith("book") || v.startsWith("artbook") || v.startsWith("magazine") || v.startsWith("manga") || v.startsWith("novel") || v.startsWith("comic") -> Kind.BOOK
             v.startsWith("access") || v.startsWith("controller") -> Kind.ACCESSORY
             else -> Kind.MISC
         }

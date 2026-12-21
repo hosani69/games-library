@@ -61,8 +61,9 @@ data class Filters(
     val progress: Set<Progress> = emptySet(),
     val platforms: Set<String> = emptySet(),
     val noValue: Boolean = false,
+    val statuses: Set<Status> = emptySet(), // empty: what's in the collection (owned or for sale)
 ) {
-    val count get() = kinds.size + conditions.size + progress.size + platforms.size + (if (noValue) 1 else 0)
+    val count get() = kinds.size + conditions.size + progress.size + platforms.size + statuses.size + (if (noValue) 1 else 0)
 }
 
 private fun <T> Set<T>.toggle(v: T) = if (v in this) this - v else this + v
@@ -81,12 +82,13 @@ fun ratingLabel(n: Int) = if (n > 0) "★".repeat(n) + "☆".repeat(5 - n) else 
 fun browse(items: List<Item>, query: String, f: Filters, s: Settings): List<Pair<String?, List<Item>>> {
     val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
     val shown = items.filter { i ->
-        (f.kinds.isEmpty() || i.kind in f.kinds) &&
+        (if (f.statuses.isEmpty()) i.status.inCollection else i.status in f.statuses) &&
+            (f.kinds.isEmpty() || i.kind in f.kinds) &&
             (f.conditions.isEmpty() || i.condition in f.conditions) &&
             (f.progress.isEmpty() || (i.kind == Kind.GAME && i.progress in f.progress)) &&
             (f.platforms.isEmpty() || i.platform in f.platforms) &&
             (!f.noValue || i.market == null) &&
-            (words.isEmpty() || listOf(i.title, i.platform, i.creator, i.publisher, i.genre, i.info, i.kind.label, i.released)
+            (words.isEmpty() || listOf(i.title, i.platform, i.creator, i.publisher, i.genre, i.info, i.kind.label, i.released, i.source, i.notes, i.listNo ?: "")
                 .joinToString(" ").lowercase().let { hay -> words.all { it in hay } })
     }
     fun paid(i: Item) = s.convert(i.total, i.currency)
@@ -105,6 +107,7 @@ fun browse(items: List<Item>, query: String, f: Filters, s: Settings): List<Pair
         Sort.RELEASE_OLD -> shown.sortedBy { it.released.ifBlank { "9999" } }
         Sort.MY_RATING -> shown.sortedWith(compareByDescending<Item> { it.myRating }.thenBy { it.title.lowercase() })
         Sort.CRITIC -> shown.sortedWith(compareByDescending<Item> { criticPercent(it.criticScore) ?: -1.0 }.thenBy { it.title.lowercase() })
+        Sort.LIST_NO -> shown.sortedWith(compareBy<Item> { it.listNo ?: Int.MAX_VALUE }.thenBy { it.title.lowercase() })
     }
     if (s.group == Group.NONE) return listOf(null to sorted)
     val unknown = "Unknown"
@@ -120,12 +123,15 @@ fun browse(items: List<Item>, query: String, f: Filters, s: Settings): List<Pair
         Group.ADDED_MONTH -> { i ->
             runCatching { YearMonth.parse(i.logDate.take(7)).format(DateTimeFormatter.ofPattern("MMMM yyyy")) }.getOrDefault(unknown)
         }
+        Group.STATUS -> { i -> i.status.label }
+        Group.SOURCE -> { i -> i.source.trim().ifBlank { unknown } }
         Group.NONE -> { _ -> "" }
     }
     val groups = sorted.groupBy(key)
     val order: List<String> = when (s.group) {
         Group.TYPE -> Kind.entries.map { it.plural }
         Group.CONDITION -> Condition.entries.map { it.label }
+        Group.STATUS -> Status.entries.map { it.label }
         Group.PROGRESS -> Progress.entries.map { it.label } + "Not a game"
         Group.MY_RATING -> (5 downTo 0).map { ratingLabel(it) }
         Group.RELEASE_YEAR -> groups.keys.filter { it != unknown }.sortedDescending() + unknown
@@ -249,6 +255,9 @@ fun LibraryTab(
 private fun FilterSheet(items: List<Item>, f: Filters, onChange: (Filters) -> Unit) {
     val platforms = items.map { it.platform }.filter { it.isNotBlank() }.distinct().sorted()
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Section("Status (none picked: in collection and for sale)") {
+            Choices(Status.entries, { it in f.statuses }, { it.label }) { onChange(f.copy(statuses = f.statuses.toggle(it))) }
+        }
         Section("Type") { Choices(Kind.entries, { it in f.kinds }, { it.plural }) { onChange(f.copy(kinds = f.kinds.toggle(it))) } }
         if (platforms.isNotEmpty()) {
             Section("Platform") { Choices(platforms, { it in f.platforms }, { it }) { onChange(f.copy(platforms = f.platforms.toggle(it))) } }
@@ -266,6 +275,8 @@ private fun FilterSheet(items: List<Item>, f: Filters, onChange: (Filters) -> Un
 private fun subtitle(i: Item): String = buildList {
     add(i.platform.ifBlank { i.kind.label })
     add(i.condition.label)
+    if (i.status != Status.OWNED) add(i.status.label)
+    if (i.quantity > 1) add("×${i.quantity}")
     if (i.kind == Kind.GAME && i.progress != Progress.NOT_STARTED) add(i.progress.label)
     if (i.myRating > 0) add("★".repeat(i.myRating))
 }.joinToString(" · ")

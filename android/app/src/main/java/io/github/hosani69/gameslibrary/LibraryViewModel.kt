@@ -563,14 +563,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 fun cell(v: Any?) = v?.toString()?.let { if (it.contains(',') || it.contains('"') || it.contains('\n')) "\"" + it.replace("\"", "\"\"") + "\"" else it } ?: ""
                 fun amt(v: Double?) = v?.let { "%.2f".format(java.util.Locale.US, it) }
-                val header = listOf("Title", "Type", "Platform", "Condition", "Progress", "My rating", "Critic score", "Age rating", "Developer / author", "Publisher",
+                val header = listOf("List no.", "Title", "Type", "Status", "Quantity", "Bought from", "Platform", "Condition", "Progress", "My rating", "Critic score", "Age rating", "Developer / author", "Publisher",
                     "Released", "Genre", "Logged", "Paid currency", "Paid", "Shipping", "Total (${s.currency})",
-                    "Market value (${s.currency})", "Info")
+                    "Market value (${s.currency})", "Info", "Remarks")
                 val rows = _items.value.filterNot { it.draft }.sortedBy { it.title.lowercase() }.map { i ->
-                    listOf(i.title, i.kind.label, i.platform, i.condition.label, if (i.kind == Kind.GAME) i.progress.label else "",
+                    listOf(i.listNo, i.title, i.kind.label, i.status.label, i.quantity, i.source, i.platform, i.condition.label, if (i.kind == Kind.GAME) i.progress.label else "",
                         if (i.myRating > 0) i.myRating else "", listOf(i.criticScore, i.criticSource).filter { it.isNotBlank() }.joinToString(" "), i.ageRating,
                         i.creator, i.publisher, i.released, i.genre, i.logDate, i.currency, amt(i.cost), amt(i.shipping),
-                        amt(s.convert(i.total, i.currency)), amt(i.market), i.info)
+                        amt(s.convert(i.total, i.currency)), amt(i.market), i.info, i.notes)
                         .joinToString(",") { cell(it) }
                 }
                 getApplication<Application>().contentResolver.openOutputStream(target)!!.use {

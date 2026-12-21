@@ -67,7 +67,7 @@ fun AnalyticsTab(items: List<Item>, s: Settings, modifier: Modifier, onExport: (
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val pct = if (totalCost > 0) " (${"%+.0f".format(gain / totalCost * 100)}%)" else ""
             Stat(if (gain >= 0) "Gain" else "Loss", money(kotlin.math.abs(gain), cur) + pct, Modifier.weight(1f))
-            Stat("Items", items.size.toString(), Modifier.weight(1f))
+            Stat("Items", items.sumOf { it.quantity }.toString(), Modifier.weight(1f))
         }
         Text(
             buildString {

@@ -181,7 +181,8 @@ object Lookup {
             "soundtrack" in s || "album" in s -> Kind.OST
             "video game" in s || "game" in s -> Kind.GAME
             "novel" in s || "book" in s || "manga" in s || "comic" in s -> Kind.BOOK
-            "toy" in s || "figure" in s || "film" in s -> Kind.MISC
+            "figure" in s || "statue" in s -> Kind.FIGURE
+            "toy" in s || "film" in s -> Kind.MISC
             else -> null
         }
     }
