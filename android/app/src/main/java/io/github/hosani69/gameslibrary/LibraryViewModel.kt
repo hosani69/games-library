@@ -553,7 +553,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             save(items)
             settings?.let { setSettings(it) }
         }
-        _message.value = result.fold({ "Restored. ${it.first.size} items in your library" }, { "That file isn't a Games Library backup" })
+        _message.value = result.fold({ "Restored. ${it.first.size} items in your library" }, { "That file isn't a Collector Inventory backup" })
     }
 
     /** Writes a spreadsheet of the library, amounts in the main currency. */

@@ -216,10 +216,10 @@ private fun Content(vm: LibraryViewModel) {
                         onQuery = { query = it }, onFilters = { filters = it }, onOpen = vm::open,
                         onDrafts = { vm.setShowDrafts(true) },
                     )
-                    Tab.ANALYTICS -> AnalyticsTab(collection, settings, m, onExport = { reportLauncher.launch("games-library-report-${LocalDate.now()}.csv") })
+                    Tab.ANALYTICS -> AnalyticsTab(collection, settings, m, onExport = { reportLauncher.launch("collector-inventory-report-${LocalDate.now()}.csv") })
                     Tab.SETTINGS -> SettingsTab(
                         vm, settings, m,
-                        onBackup = { backupLauncher.launch("games-library-backup-${LocalDate.now()}.zip") },
+                        onBackup = { backupLauncher.launch("collector-inventory-backup-${LocalDate.now()}.zip") },
                         onRestore = { restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                     )
                 }

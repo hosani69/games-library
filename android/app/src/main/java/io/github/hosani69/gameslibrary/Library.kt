@@ -256,7 +256,7 @@ class Library(private val context: Context) {
                 }
             }
         }
-        val incoming = restored ?: throw IllegalArgumentException("Not a Games Library backup")
+        val incoming = restored ?: throw IllegalArgumentException("Not a Collector Inventory backup")
         return mergeItems(current, incoming) to settings
     }
 

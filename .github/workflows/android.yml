@@ -38,7 +38,7 @@ jobs:
             # build can't update it, so add the secrets for a permanent key.
             echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set; using a temporary signing key"
             keytool -genkeypair -keystore "$KS" -storepass temporary -keypass temporary -alias gameslibrary \
-              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Games Library"
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Collector Inventory"
             echo "ANDROID_KEYSTORE_PASSWORD=temporary" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=temporary" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=gameslibrary" >> "$GITHUB_ENV"
@@ -63,7 +63,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: Games Library 1.0.${{ github.run_number }}
+          name: Collector Inventory 1.0.${{ github.run_number }}
           make_latest: true
           files: games-library.apk
           body: |
