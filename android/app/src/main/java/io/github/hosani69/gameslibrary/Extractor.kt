@@ -67,7 +67,8 @@ object Extractor {
             bookWords.containsMatchIn(all) -> Kind.BOOK
             labels.any { it.equals("Joystick", true) || it.equals("Gadget", true) } -> Kind.ACCESSORY
             labels.any { it.equals("Comics", true) || it.equals("Paper", true) } -> Kind.BOOK
-            labels.any { it.equals("Toy", true) || it.equals("Figurine", true) } -> Kind.MISC
+            labels.any { it.equals("Figurine", true) } -> Kind.FIGURE
+            labels.any { it.equals("Toy", true) } -> Kind.MISC
             else -> null
         }
         val year = Regex("\\b(19[7-9]\\d|20[0-4]\\d)\\b").find(all)?.value ?: ""

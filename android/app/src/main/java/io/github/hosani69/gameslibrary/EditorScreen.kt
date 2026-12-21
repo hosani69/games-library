@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import java.net.URLEncoder
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 
 /** One screen for adding a new item (after a picture) and for viewing or editing an existing one. */
 @Composable
@@ -65,6 +67,8 @@ fun EditorScreen(vm: LibraryViewModel, e: Editor, s: Settings) {
     var cost by remember(item.id) { mutableStateOf(moneyText(item.cost)) }
     var shipping by remember(item.id) { mutableStateOf(moneyText(item.shipping)) }
     var market by remember(item.id, e.version) { mutableStateOf(moneyText(item.market)) }
+    var qty by remember(item.id) { mutableStateOf(item.quantity.toString()) }
+    var listNo by remember(item.id) { mutableStateOf(item.listNo?.toString().orEmpty()) }
     val aiKey by vm.aiKey.collectAsState()
     var confirmDelete by remember { mutableStateOf(false) }
     var showMatches by remember(item.id) { mutableStateOf(false) }
@@ -164,18 +168,27 @@ fun EditorScreen(vm: LibraryViewModel, e: Editor, s: Settings) {
 
             Section("Type") { Choices(Kind.entries, { it == item.kind }, { it.label }) { k -> vm.edit { it.copy(kind = k) } } }
             Section("Condition") { Choices(Condition.entries, { it == item.condition }, { it.label }) { c -> vm.edit { it.copy(condition = c) } } }
+            Section("Status") { Choices(Status.entries, { it == item.status }, { it.label }) { st -> vm.edit { it.copy(status = st) } } }
             if (item.kind == Kind.GAME) {
                 Section("Progress") { Choices(Progress.entries, { it == item.progress }, { it.label }) { p -> vm.edit { it.copy(progress = p) } } }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                MoneyField("Paid", cost, Modifier.weight(1f)) { v -> cost = v; vm.edit { it.copy(cost = parseMoney(v)) } }
+                MoneyField(if (item.quantity > 1) "Paid each" else "Paid", cost, Modifier.weight(1f)) { v -> cost = v; vm.edit { it.copy(cost = parseMoney(v)) } }
                 MoneyField("Shipping", shipping, Modifier.weight(1f)) { v -> shipping = v; vm.edit { it.copy(shipping = parseMoney(v)) } }
                 CurrencyButton(item.currency) { c -> vm.edit { it.copy(currency = c) } }
             }
             if (item.total > 0) {
                 val conv = if (item.currency != s.currency) " (${money(s.convert(item.total, item.currency), s.currency)})" else ""
                 Text("Total ${money(item.total, item.currency)}$conv", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = qty, label = { Text("Quantity") }, singleLine = true, modifier = Modifier.weight(1f),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    onValueChange = { v -> qty = v.filter { it.isDigit() }.take(4); vm.edit { it.copy(quantity = qty.toIntOrNull()?.coerceAtLeast(1) ?: 1) } },
+                )
+                Detail("Bought from", item.source, Modifier.weight(2f)) { v -> vm.edit { it.copy(source = v) } }
             }
             MoneyField("Market value (${s.currency})", market, Modifier.fillMaxWidth()) { v -> market = v; vm.edit { it.copy(market = parseMoney(v), marketNote = "") } }
             if (item.marketNote.isNotBlank()) {
@@ -206,6 +219,18 @@ fun EditorScreen(vm: LibraryViewModel, e: Editor, s: Settings) {
                     }
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = listNo, label = { Text("List no.") }, singleLine = true, modifier = Modifier.weight(1f),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    onValueChange = { v -> listNo = v.filter { it.isDigit() }.take(6); vm.edit { it.copy(listNo = listNo.toIntOrNull()?.takeIf { n -> n > 0 }) } },
+                )
+                Spacer(Modifier.weight(2f))
+            }
+            OutlinedTextField(
+                value = item.notes, onValueChange = { v -> vm.edit { it.copy(notes = v) } }, label = { Text("Remarks") },
+                minLines = 2, modifier = Modifier.fillMaxWidth(),
+            )
             Text("Logged ${item.logDate}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(40.dp))
         }

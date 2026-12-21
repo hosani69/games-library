@@ -13,21 +13,28 @@ const val DEFAULT_CURRENCY = "AED"
 
 enum class Kind(val label: String, val plural: String) {
     GAME("Game", "Games"), CONSOLE("Console", "Consoles"), OST("Soundtrack", "Soundtracks"), BOOK("Book", "Books"),
-    ACCESSORY("Accessory", "Accessories"), MISC("Misc", "Misc")
+    ACCESSORY("Accessory", "Accessories"), FIGURE("Figure", "Figures"), MISC("Misc", "Misc")
 }
 
 enum class Condition(val label: String) { NEW("New"), USED("Used"), DAMAGED("Damaged") }
+
+/** Whether the item is in the collection. Only "In collection" and "For sale" show in the library and its totals by default. */
+enum class Status(val label: String, val inCollection: Boolean) {
+    OWNED("In collection", true), FOR_SALE("For sale", true), WISHLIST("Wishlist", false), SOLD("Sold", false),
+    GIFTED("Gifted", false), LOST("Lost", false), CANCELLED("Cancelled", false),
+}
 
 enum class Sort(val label: String) {
     NEWEST("Newest added"), OLDEST("Oldest added"), TITLE_AZ("Title A–Z"), TITLE_ZA("Title Z–A"),
     PAID_HIGH("Paid: high to low"), PAID_LOW("Paid: low to high"), VALUE_HIGH("Value: high to low"),
     VALUE_LOW("Value: low to high"), RELEASE_NEW("Release: newest"), RELEASE_OLD("Release: oldest"),
-    MY_RATING("My rating"), CRITIC("Critic score"),
+    MY_RATING("My rating"), CRITIC("Critic score"), LIST_NO("List number"),
 }
 
 enum class Group(val label: String) {
     NONE("No grouping"), TYPE("Type"), PLATFORM("Platform"), CONDITION("Condition"), PROGRESS("Progress"),
     GENRE("Genre"), CREATOR("Developer / author"), MY_RATING("My rating"), RELEASE_YEAR("Release year"), ADDED_MONTH("Month added"),
+    STATUS("Status"), SOURCE("Bought from"),
 }
 
 enum class AppTheme(val label: String) { MONO("Mono"), OCEAN("Ocean"), FOREST("Forest"), SUNSET("Sunset") }
@@ -84,9 +91,14 @@ data class Item(
     val myRating: Int = 0,       // personal rating, 0 (none) to 5 stars
     val draft: Boolean = false,  // imported or uploaded in a batch, waiting to be checked before it joins the library
     val marketNote: String = "", // where the market value came from, e.g. "Estimate by Claude · PriceCharting"
+    val listNo: Int? = null,     // the item's number in the user's own list (spreadsheet "No")
+    val source: String = "",     // where it was bought, e.g. "eBay", "Geekay"
+    val quantity: Int = 1,       // how many of this item; "cost" is the price of one
+    val notes: String = "",      // free remarks, e.g. an order number
+    val status: Status = Status.OWNED,
 ) {
-    /** What was paid including shipping, in the currency it was paid in. */
-    val total: Double get() = (cost ?: 0.0) + (shipping ?: 0.0)
+    /** What was paid for all copies including shipping, in the currency it was paid in. */
+    val total: Double get() = (cost ?: 0.0) * quantity + (shipping ?: 0.0)
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("photo", photo).put("title", title).put("kind", kind.name)
@@ -98,6 +110,8 @@ data class Item(
         .put("original", original).put("criticScore", criticScore).put("criticSource", criticSource)
         .put("ageRating", ageRating).put("myRating", myRating)
         .put("draft", draft).put("marketNote", marketNote)
+        .put("listNo", listNo ?: JSONObject.NULL).put("source", source).put("quantity", quantity)
+        .put("notes", notes).put("status", status.name)
 
     companion object {
         fun fromJson(o: JSONObject) = Item(
@@ -125,12 +139,46 @@ data class Item(
             myRating = o.optInt("myRating").coerceIn(0, 5),
             draft = o.optBoolean("draft"),
             marketNote = o.optString("marketNote"),
+            listNo = if (o.isNull("listNo")) null else o.optInt("listNo").takeIf { it > 0 },
+            source = o.optString("source"),
+            quantity = o.optInt("quantity", 1).coerceAtLeast(1),
+            notes = o.optString("notes"),
+            status = enumOr(o.optString("status"), Status.OWNED),
         )
     }
 }
 
 private inline fun <reified T : Enum<T>> enumOr(name: String, fallback: T): T =
     enumValues<T>().firstOrNull { it.name == name } ?: fallback
+
+/** See [Library.restore]. Pure so it can be tested off the phone. */
+fun mergeItems(current: List<Item>, incoming: List<Item>): List<Item> {
+    fun key(t: String) = t.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    val result = current.toMutableList()
+    val byId = current.withIndex().associate { it.value.id to it.index }
+    // Items already on the phone that can take a list entry: same title, no list number yet.
+    val open = current.withIndex().filter { it.value.listNo == null && !it.value.draft }
+        .groupBy({ key(it.value.title) }, { it.index }).mapValues { it.value.toMutableList() }
+    for (inc in incoming) {
+        val same = byId[inc.id]
+        if (same != null) { result[same] = inc; continue }
+        val match = if (inc.listNo != null) open[key(inc.title)]?.removeFirstOrNull() else null
+        if (match == null) { result += inc; continue }
+        val old = result[match]
+        result[match] = old.copy(
+            cost = old.cost ?: inc.cost,
+            shipping = old.shipping ?: inc.shipping,
+            currency = if (old.cost == null && old.shipping == null) inc.currency else old.currency,
+            listNo = inc.listNo,
+            source = old.source.ifBlank { inc.source },
+            quantity = if (old.quantity == 1) inc.quantity else old.quantity,
+            notes = old.notes.ifBlank { inc.notes },
+            status = if (old.status == Status.OWNED) inc.status else old.status,
+            platform = if (old.platform == MISC_PLATFORM || old.platform.isBlank()) inc.platform else old.platform,
+        )
+    }
+    return result
+}
 
 /** Everything is stored in the app's private folder on the phone: one JSON file plus the photos. */
 class Library(private val context: Context) {
@@ -186,7 +234,11 @@ class Library(private val context: Context) {
         }
     }
 
-    /** Reads a backup zip. Items in the backup replace items with the same id; others are added. */
+    /**
+     * Reads a backup zip. Items in the backup replace items with the same id. An item with a new id whose
+     * title matches an item already here (that isn't from a list yet) is merged into it: what the phone
+     * already has is kept, and only empty fields are filled from the backup. Everything else is added.
+     */
     fun restore(source: Uri, current: List<Item>): Pair<List<Item>, Settings?> {
         var restored: List<Item>? = null
         var settings: Settings? = null
@@ -204,9 +256,8 @@ class Library(private val context: Context) {
                 }
             }
         }
-        val incoming = restored ?: throw IllegalArgumentException("Not a Games Library backup")
-        val ids = incoming.map { it.id }.toSet()
-        return (current.filterNot { it.id in ids } + incoming) to settings
+        val incoming = restored ?: throw IllegalArgumentException("Not a Collector Inventory backup")
+        return mergeItems(current, incoming) to settings
     }
 
     private fun serialize(items: List<Item>) =

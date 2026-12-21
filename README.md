@@ -1,4 +1,4 @@
-# Games Library
+# Collector Inventory
 
 A free phone app (installable web app) for cataloguing your games, consoles, soundtracks, books and accessories.
 
